@@ -55,6 +55,7 @@ passphrases go in the system keychain, never in the file.
 | Key | Action |
 |---|---|
 | ↑ ↓, ⇧↑ ⇧↓, ⌘A | move, extend the selection, select all |
+| a letter or digit | first folder starting with it, else file; again for the next |
 | ↩ / ⌘↓ | open |
 | ⌫ / ⌘↑ | enclosing folder |
 | ⌘[ ⌘] | back / forward |

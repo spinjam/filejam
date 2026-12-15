@@ -6,6 +6,7 @@ use std::{ops::Range, sync::atomic::Ordering};
 
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent,
     MouseButton, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
     WeakEntity, Window,
     div, prelude::FluentBuilder, px, uniform_list,
@@ -699,6 +700,14 @@ impl Workspace {
             .id(("pane", ix))
             .track_focus(&pane.focus)
             .key_context(FILE_LIST)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                // Not what is typed in the pane's filter or path field.
+                if this.panes[ix].focus.is_focused(window)
+                    && this.type_to_find(ix, &event.keystroke, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()

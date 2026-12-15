@@ -64,6 +64,25 @@ impl Tab {
     }
 }
 
+/// The row a typed letter goes to: the first folder starting with it, or the
+/// first file if no folder does. With the cursor on one already, the next,
+/// wrapping at the end. Case is ignored.
+fn row_starting_with<'a>(
+    rows: impl Iterator<Item = &'a Entry>,
+    letter: &str,
+    cursor: Option<usize>,
+) -> Option<usize> {
+    let letter = letter.to_lowercase();
+    let (folders, files): (Vec<_>, Vec<_>) = rows
+        .enumerate()
+        .filter(|(_, entry)| entry.name.to_lowercase().starts_with(&letter))
+        .partition(|(_, entry)| entry.kind.is_dir());
+    let matches = if folders.is_empty() { files } else { folders };
+    let at = matches.iter().position(|(row, _)| Some(*row) == cursor);
+    let next = at.map_or(0, |at| (at + 1) % matches.len());
+    matches.get(next).map(|(row, _)| *row)
+}
+
 pub struct Pane {
     /// Every tab in strip order. The one in front is `None`: its state is
     /// the fields below.
@@ -232,6 +251,11 @@ impl Pane {
             .and_then(|&index| self.entries.get(index))
     }
 
+    pub fn row_starting_with(&self, letter: &str) -> Option<usize> {
+        let shown = self.rows.iter().map(|&index| &self.entries[index]);
+        row_starting_with(shown, letter, self.cursor)
+    }
+
     /// Rebuild the shown rows from the entries, keeping the selection and the
     /// cursor on the same names where they still exist.
     pub fn rebuild(&mut self, show_hidden: bool, cx: &App) {
@@ -342,5 +366,38 @@ impl Pane {
             .fold((0, 0), |(count, bytes), entry| {
                 (count + 1, bytes + entry.size)
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::Kind;
+
+    #[test]
+    fn a_letter_finds_folders_first_then_files_whatever_the_case() {
+        let rows: Vec<Entry> = [
+            ("docs", Kind::Dir),
+            ("Quadri", Kind::Dir),
+            ("query", Kind::Dir),
+            ("notes.txt", Kind::File),
+            ("quiz.txt", Kind::File),
+        ]
+        .into_iter()
+        .map(|(name, kind)| Entry {
+            name: name.into(),
+            kind,
+            size: 0,
+            modified: None,
+            mode: None,
+        })
+        .collect();
+        let find = |letter, cursor| row_starting_with(rows.iter(), letter, cursor);
+        assert_eq!(find("q", Some(0)), Some(1));
+        assert_eq!(find("Q", None), Some(1));
+        assert_eq!(find("q", Some(1)), Some(2), "again: the next one");
+        assert_eq!(find("q", Some(2)), Some(1), "and round to the first");
+        assert_eq!(find("n", Some(0)), Some(3), "no folder, so a file");
+        assert_eq!(find("z", Some(0)), None);
     }
 }

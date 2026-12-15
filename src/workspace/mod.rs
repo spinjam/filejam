@@ -19,7 +19,7 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, ScrollStrategy, Subscription, Task,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, Keystroke, ScrollStrategy, Subscription, Task,
     Window, WindowBounds,
 };
 use gpui_component::{
@@ -675,6 +675,27 @@ impl Workspace {
         }
         pane.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
         cx.notify();
+    }
+
+    /// A letter or digit typed in a pane's list moves the cursor to a name
+    /// starting with it. Returns whether the key was one.
+    pub fn type_to_find(&mut self, ix: usize, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let held = key.modifiers;
+        if held.control || held.alt || held.platform || held.function {
+            return false;
+        }
+        let typed = key.key_char.as_deref().unwrap_or(&key.key);
+        let mut chars = typed.chars();
+        if !chars.next().is_some_and(char::is_alphanumeric) || chars.next().is_some() {
+            return false;
+        }
+        let pane = &mut self.panes[ix];
+        if let Some(row) = pane.row_starting_with(typed) {
+            pane.select_only(row);
+            pane.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+        true
     }
 
     pub fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
