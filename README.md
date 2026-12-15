@@ -43,6 +43,8 @@ cargo run --release  # optimised
 - Tabs in each pane, each its own folder, selection and history. Tabs on one
   site share its connection, and closing the last of them ends it. Right click
   a tab or a site for what it offers.
+- Duplicate Site, in a site's right-click menu, opens the form for a new site
+  filled in from that one, password included. Nothing is saved until you do.
 - Themes: Filejam Black, Dark and Light, Gruvbox, Catppuccin, GitHub, Tokyo
   Night, Dracula and One, each dark and light, all but Black also as glass.
 

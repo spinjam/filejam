@@ -175,6 +175,30 @@ pub fn site_id(name: &str, taken: &[String]) -> String {
     candidate
 }
 
+/// The name a duplicate starts with: `Web copy`, then `Web copy 2`. A copy of
+/// a copy counts on rather than becoming `Web copy copy`.
+pub fn copy_name(name: &str, taken: &[String]) -> String {
+    let original = match name.rsplit_once(" copy") {
+        Some((original, "")) => original,
+        Some((original, rest))
+            if rest
+                .strip_prefix(' ')
+                .is_some_and(|n| n.parse::<u32>().is_ok()) =>
+        {
+            original
+        }
+        _ => name,
+    };
+    let base = format!("{original} copy");
+    let mut candidate = base.clone();
+    let mut suffix = 2;
+    while taken.contains(&candidate) {
+        candidate = format!("{base} {suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
 #[derive(Clone, Copy)]
 pub enum Secret {
     Password,
@@ -240,6 +264,17 @@ mod tests {
         assert_eq!(site_id("My Server!", &[]), "my-server");
         assert_eq!(site_id("web", &["web".into()]), "web-2");
         assert_eq!(site_id("???", &[]), "site");
+    }
+
+    #[test]
+    fn copies_are_numbered_and_never_share_a_name() {
+        assert_eq!(copy_name("Web", &["Web".into()]), "Web copy");
+        let taken = ["Web".into(), "Web copy".into()];
+        assert_eq!(copy_name("Web", &taken), "Web copy 2");
+        assert_eq!(copy_name("Web copy", &taken), "Web copy 2");
+        let taken = ["Web copy".into(), "Web copy 2".into()];
+        assert_eq!(copy_name("Web copy 2", &taken), "Web copy 3");
+        assert_eq!(copy_name("Web copybook", &[]), "Web copybook copy");
     }
 
     #[test]

@@ -93,24 +93,35 @@ impl Workspace {
         let site = editing
             .as_deref()
             .and_then(|id| self.site(id).cloned())
-            .unwrap_or(Site {
+            .unwrap_or_else(|| Site {
                 port: 22,
+                user: std::env::var("USER").unwrap_or_default(),
                 use_agent: true,
                 ..Default::default()
             });
-        let (password, passphrase) = match &editing {
-            Some(id) => (
-                store::secret(id, Secret::Password)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                store::secret(id, Secret::Passphrase)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-            ),
-            None => Default::default(),
+        let secrets = editing.as_deref().map(saved_secrets).unwrap_or_default();
+        self.show_form(editing, site, secrets, window, cx);
+    }
+
+    /// A new site filled in from a saved one, secrets included. Nothing is
+    /// saved until the form is.
+    pub fn duplicate_site(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut site) = self.site(id).cloned() else {
+            return;
         };
+        let taken: Vec<String> = self.stored.sites.iter().map(|s| s.name.clone()).collect();
+        site.name = store::copy_name(&site.name, &taken);
+        self.show_form(None, site, saved_secrets(id), window, cx);
+    }
+
+    fn show_form(
+        &mut self,
+        editing: Option<String>,
+        site: Site,
+        (password, passphrase): (String, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut field =
             |placeholder: &'static str, value: String, masked: bool| {
                 let input = cx.new(|cx| {
@@ -130,19 +141,11 @@ impl Workspace {
                 input
             };
         let form = SiteForm {
-            editing: editing.clone(),
+            editing,
             name: field("My server", site.name.clone(), false),
             host: field("example.com", site.host.clone(), false),
             port: field("22", site.port.to_string(), false),
-            user: field(
-                &"user",
-                if site.user.is_empty() && editing.is_none() {
-                    std::env::var("USER").unwrap_or_default()
-                } else {
-                    site.user.clone()
-                },
-                false,
-            ),
+            user: field("user", site.user.clone(), false),
             password: field("Optional", password, true),
             key_path: field(
                 "~/.ssh/id_ed25519 (default keys if empty)",
@@ -166,10 +169,11 @@ impl Workspace {
             testing: false,
             tested: None,
         };
-        let focus = if editing.is_some() {
-            form.name.clone()
-        } else {
+        // A blank form starts at the host, the one field it cannot do without.
+        let focus = if site.host.is_empty() {
             form.host.clone()
+        } else {
+            form.name.clone()
         };
         focus.update(cx, |input, cx| input.focus(window, cx));
         self.modal = Some(Modal::Site(Box::new(form)));
@@ -520,6 +524,12 @@ impl Workspace {
             .child(footer)
             .into_any_element()
     }
+}
+
+/// The password and passphrase kept for a site, blank where there is none.
+fn saved_secrets(id: &str) -> (String, String) {
+    let saved = |secret| store::secret(id, secret).ok().flatten().unwrap_or_default();
+    (saved(Secret::Password), saved(Secret::Passphrase))
 }
 
 fn section(t: Theme, label: &str, body: impl IntoElement) -> impl IntoElement {

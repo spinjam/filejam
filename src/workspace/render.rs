@@ -1999,6 +1999,13 @@ fn site_menu(menu: PopupMenu, id: String, open: bool, weak: WeakEntity<Workspace
     ))
     .separator()
     .item(site_item("Edit Site…", icons::RENAME, &id, &weak, edit_site))
+    .item(site_item(
+        "Duplicate Site…",
+        icons::COPY,
+        &id,
+        &weak,
+        |this, id, window, cx| this.duplicate_site(id, window, cx),
+    ))
     .when(open, |menu| {
         menu.item(site_item(
             "Disconnect",
