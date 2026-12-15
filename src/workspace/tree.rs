@@ -26,6 +26,8 @@ struct Node {
     children: Option<Vec<(String, bool)>>,
     loading: bool,
     error: bool,
+    /// Listed, but changed since: shown as it was until listed again.
+    stale: bool,
 }
 
 pub struct FolderTree {
@@ -106,7 +108,9 @@ impl FolderTree {
             && self
                 .nodes
                 .get(path)
-                .is_none_or(|node| node.children.is_none() && !node.loading && !node.error)
+                .is_none_or(|node| {
+                    (node.children.is_none() || node.stale) && !node.loading && !node.error
+                })
     }
 
     /// Open folders not yet listed, marked as loading: the caller lists them.
@@ -134,6 +138,7 @@ impl FolderTree {
         let node = self.nodes.entry(path.to_string()).or_default();
         node.loading = false;
         node.children = Some(folders);
+        node.stale = false;
         node.error = false;
     }
 
@@ -143,7 +148,40 @@ impl FolderTree {
         let node = self.nodes.entry(path.to_string()).or_default();
         node.loading = false;
         node.children = Some(Vec::new());
+        node.stale = false;
         node.error = true;
+    }
+
+    /// Folders moved or renamed: what was open under an old path is open
+    /// under the new one.
+    pub fn moved(&mut self, moves: &[(String, String)]) {
+        let remote = self.remote;
+        let follow = |path: String| {
+            moves.iter().fold(path, |path, (from, to)| {
+                fs::rebase(&path, from, to, remote).unwrap_or(path)
+            })
+        };
+        self.nodes = self.nodes.drain().map(|(p, node)| (follow(p), node)).collect();
+        self.expanded = self.expanded.drain().map(follow).collect();
+        self.drop_in_flight();
+    }
+
+    /// List these again when next shown, if they ever were.
+    pub fn relist(&mut self, dirs: &HashSet<String>) {
+        for dir in dirs {
+            if let Some(node) = self.nodes.get_mut(dir) {
+                node.stale = true;
+            }
+        }
+        self.drop_in_flight();
+    }
+
+    /// A listing under way may predate a change: ignore it and ask again.
+    fn drop_in_flight(&mut self) {
+        self.generation += 1;
+        for node in self.nodes.values_mut() {
+            node.loading = false;
+        }
     }
 
     /// Flatten the open folders into the rows drawn, from the root of `current`.
@@ -279,6 +317,26 @@ mod tests {
         tree.rebuild("/", false);
         assert_eq!(tree.rows.len(), 2);
         assert!(!tree.toggle("/srv"), "listed already");
+    }
+
+    #[test]
+    fn a_renamed_folder_stays_open_and_its_parent_is_listed_again() {
+        let mut tree = FolderTree::new(true);
+        tree.reset(true);
+        tree.reveal("/srv/old");
+        tree.take_pending();
+        tree.set_children("/", &[dir("srv")]);
+        tree.set_children("/srv", &[dir("old")]);
+        tree.set_children("/srv/old", &[dir("in")]);
+
+        tree.moved(&[("/srv/old".into(), "/srv/new".into())]);
+        tree.relist(&HashSet::from(["/srv".to_string()]));
+        assert_eq!(tree.take_pending(), vec!["/srv"]);
+        tree.set_children("/srv", &[dir("new")]);
+        assert!(tree.take_pending().is_empty());
+        tree.rebuild("/srv/new", false);
+        let shown: Vec<&str> = tree.rows.iter().map(|row| row.path.as_str()).collect();
+        assert_eq!(shown, vec!["/", "/srv", "/srv/new", "/srv/new/in"]);
     }
 
     #[test]

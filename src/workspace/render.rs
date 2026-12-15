@@ -5,8 +5,8 @@
 use std::{ops::Range, sync::atomic::Ordering};
 
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    AnyElement, AppContext, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
     WeakEntity, Window,
     div, prelude::FluentBuilder, px, uniform_list,
 };
@@ -936,6 +936,15 @@ impl Workspace {
                 let location = pane.location.clone();
                 let (menu_path, menu_location) = (row.path.clone(), pane.location.clone());
                 let weak = cx.entity().downgrade();
+                // The root has no folder to be renamed in.
+                let renamed = if row.depth == 0 {
+                    None
+                } else if remote {
+                    fs::remote_parent(&row.path)
+                } else {
+                    fs::local_parent(&row.path)
+                }
+                .map(|dir| (dir, row.name.clone()));
                 let (glyph, tint) = if row.depth == 0 {
                     (if remote { icons::SERVER } else { icons::DISK }, t.text_muted)
                 } else if row.expanded && !row.leaf {
@@ -994,6 +1003,7 @@ impl Workspace {
                             }
                             this.focus_pane(ix, window, cx);
                         }))
+                        .map(|r| folder_drop(r, ix, pane.location.clone(), row.path.clone(), cx))
                         .child(disclosure)
                         .child(icon(glyph).size(px(layout::ICON_SIZE)).text_color(tint))
                         .child(
@@ -1011,7 +1021,11 @@ impl Workspace {
                         .context_menu(move |menu, _, _| {
                             let weak = weak.clone();
                             let (location, path) = (menu_location.clone(), menu_path.clone());
-                            menu.item(
+                            let rename = weak.clone();
+                            menu.when_some(renamed.clone(), |menu, (dir, name)| {
+                                menu.item(rename_item(rename, ix, dir, name)).separator()
+                            })
+                            .item(
                                 PopupMenuItem::new("Add to Favorites")
                                     .icon(icon(icons::FOLDER))
                                     .on_click(move |_, _, cx| {
@@ -1261,6 +1275,8 @@ impl Workspace {
                 // when the row is in it, else the row; folders left out.
                 let to_edit: Vec<Entry> =
                     dragged.iter().filter(|item| !item.kind.is_dir()).cloned().collect();
+                let drop_folder = folder.clone();
+                let name = entry.name.clone();
                 let here = pane.path.clone();
                 let location = pane.location.clone();
                 let label = match dragged.as_slice() {
@@ -1307,6 +1323,8 @@ impl Workspace {
                         .on_drag(
                             DraggedFiles {
                                 pane: ix,
+                                location: pane.location.clone(),
+                                dir: pane.path.clone(),
                                 items: dragged,
                             },
                             move |_, _, _, cx| {
@@ -1314,6 +1332,9 @@ impl Workspace {
                                 cx.new(|_| DragPreview { label, glyph })
                             },
                         )
+                        .when_some(drop_folder, |r, path| {
+                            folder_drop(r, ix, pane.location.clone(), path, cx)
+                        })
                         .child(
                             icon(glyph)
                                 .size(px(layout::FILE_ICON_SIZE))
@@ -1358,6 +1379,8 @@ impl Workspace {
                             let editor = weak.clone();
                             let favorite = weak.clone();
                             let current = weak.clone();
+                            let rename = weak.clone();
+                            let (name, dir) = (name.clone(), here.clone());
                             let (folder, here, location) =
                                 (folder.clone(), here.clone(), location.clone());
                             let here_location = location.clone();
@@ -1373,6 +1396,7 @@ impl Workspace {
                                         });
                                     }),
                             )
+                            .item(rename_item(rename, ix, dir, name))
                             .separator()
                             .item(
                                 PopupMenuItem::new("Add to Favorites")
@@ -2095,6 +2119,43 @@ fn column_headers(
             header("h-mode", "PERMISSIONS", None).w(px(layout::MODE_COLUMN_WIDTH))
         } else {
             header("h-kind", "KIND", Some(SortKey::Kind)).w(px(layout::MODE_COLUMN_WIDTH))
+        })
+}
+
+/// Let files be dropped on a folder's row, in a pane's list or its tree.
+fn folder_drop(
+    row: Stateful<Div>,
+    ix: usize,
+    location: Location,
+    path: String,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let (over, over_path) = (location.clone(), path.clone());
+    row.drag_over::<DraggedFiles>(move |style, dragged, _, cx| {
+        if dragged.fits(&over, &over_path) {
+            // Stronger than the selection: the pane behind it may be lit too.
+            style.bg(theme::theme(cx).accent.alpha(0.4))
+        } else {
+            style
+        }
+    })
+    .on_drop(cx.listener(move |this, dragged: &DraggedFiles, _, cx| {
+        this.drop_into(dragged, ix, location.clone(), path.clone(), cx)
+    }))
+}
+
+/// The right-click menus' Rename, for `name` in `dir`.
+fn rename_item(
+    workspace: WeakEntity<Workspace>,
+    ix: usize,
+    dir: String,
+    name: String,
+) -> PopupMenuItem {
+    PopupMenuItem::new("Rename…")
+        .icon(icon(icons::RENAME))
+        .on_click(move |_, window, cx| {
+            let (dir, name) = (dir.clone(), name.clone());
+            let _ = workspace.update(cx, |this, cx| this.ask_rename_of(ix, dir, name, window, cx));
         })
 }
 

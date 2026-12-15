@@ -264,8 +264,13 @@ impl Remote {
         self.sftp.create_dir(path).await.map_err(sftp_error)
     }
 
+    /// Whether anything is at `path`, a broken link included.
+    pub async fn exists(&self, path: &str) -> bool {
+        self.sftp.symlink_metadata(path).await.is_ok()
+    }
+
     pub async fn rename(&self, from: &str, to: &str) -> Result<(), String> {
-        if self.sftp.try_exists(to).await.unwrap_or(false) {
+        if self.exists(to).await {
             return Err(format!("“{}” already exists.", crate::fs::file_name(to)));
         }
         self.sftp.rename(from, to).await.map_err(sftp_error)

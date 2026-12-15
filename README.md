@@ -27,6 +27,9 @@ cargo run --release  # optimised
   covers upload, download, local to local and remote to remote. Folders are
   copied recursively, with progress, cancel and preserved modification
   times. You are asked before anything is overwritten.
+- Drop files and folders on a single folder, in a list or a folder tree, to
+  put them inside it. From the same pane they are moved, from the other pane
+  copied. A move never overwrites: if a name is taken, nothing is moved.
 - Open in Editor (F4, the File menu or a file's right-click menu) opens
   files in the text editor named in Settings, or the system's own if none
   is named. On macOS that is an app's name, like `Visual Studio Code`;
@@ -34,7 +37,7 @@ cargo run --release  # optimised
   A remote file is downloaded to a temporary copy, and every save is
   uploaded back, as in ForkLift. The copy is deleted when you disconnect
   or quit, unless its last upload failed.
-- New folder, rename, recursive delete (with confirmation), a filter,
+- New folder, rename (also in the right-click menu), recursive delete (with confirmation), a filter,
   sorting by name, size, date or kind, hidden files, a breadcrumb (double
   click it to type a path, `~` works) and back/forward history.
 - Tabs in each pane, each its own folder, selection and history. Tabs on one

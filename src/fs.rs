@@ -230,10 +230,53 @@ pub fn local_mkdir(path: &str) -> Result<(), String> {
 }
 
 pub fn local_rename(from: &str, to: &str) -> Result<(), String> {
-    if Path::new(to).exists() {
+    if local_taken(from, to) {
         return Err(format!("“{}” already exists.", file_name(to)));
     }
-    std::fs::rename(from, to).map_err(|error| error.to_string())
+    std::fs::rename(from, to).map_err(|error| match error.kind() {
+        std::io::ErrorKind::CrossesDevices => format!(
+            "“{}” cannot be moved to another disk. Copy it instead.",
+            file_name(from)
+        ),
+        _ => error.to_string(),
+    })
+}
+
+/// Whether something other than `from` is already at `to`. Where names are
+/// case-blind, `foo` is also found at `Foo`, and renaming it so is fine.
+pub fn local_taken(from: &str, to: &str) -> bool {
+    let (from, to) = (Path::new(from), Path::new(to));
+    // Not `exists`, which follows links and misses a broken one.
+    if std::fs::symlink_metadata(to).is_err() {
+        return false;
+    }
+    let lower = |path: &Path| path.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    if from.parent() != to.parent() || lower(from) != lower(to) {
+        return true;
+    }
+    let Some(Ok(mut names)) = to.parent().map(std::fs::read_dir) else {
+        return true;
+    };
+    names.any(|item| item.is_ok_and(|item| Some(item.file_name().as_os_str()) == to.file_name()))
+}
+
+/// Where `path` is once `from` has become `to`, if it is `from` or under it.
+pub fn rebase(path: &str, from: &str, to: &str, remote: bool) -> Option<String> {
+    if remote {
+        let rest = path.strip_prefix(from.trim_end_matches('/'))?;
+        return match rest {
+            "" => Some(to.to_string()),
+            _ => rest
+                .strip_prefix('/')
+                .map(|rest| if rest.is_empty() { to.to_string() } else { remote_join(to, rest) }),
+        };
+    }
+    let rest = Path::new(path).strip_prefix(from).ok()?;
+    Some(if rest.as_os_str().is_empty() {
+        to.to_string()
+    } else {
+        Path::new(to).join(rest).to_string_lossy().into_owned()
+    })
 }
 
 pub fn local_delete(path: &str) -> Result<(), String> {
@@ -315,6 +358,39 @@ mod tests {
         assert_eq!(remote_parent("/"), None);
         assert_eq!(remote_join("/", "etc"), "/etc");
         assert_eq!(remote_join("/etc", "ssh"), "/etc/ssh");
+    }
+
+    #[test]
+    fn a_moved_folder_takes_what_is_under_it_along() {
+        for remote in [false, true] {
+            let at = |path| rebase(path, "/a/old", "/b/new", remote);
+            assert_eq!(at("/a/old").as_deref(), Some("/b/new"));
+            assert_eq!(at("/a/old/x/y").as_deref(), Some("/b/new/x/y"));
+            assert_eq!(at("/a/older"), None);
+            assert_eq!(at("/a"), None);
+            assert_eq!(rebase("/etc", "/", "/", remote).as_deref(), Some("/etc"));
+        }
+    }
+
+    #[test]
+    fn a_rename_may_change_case_but_never_overwrites() {
+        let scratch = std::env::temp_dir().join(format!("filejam-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let path = |name: &str| scratch.join(name).to_string_lossy().into_owned();
+        std::fs::write(path("foo"), "foo").unwrap();
+        std::fs::write(path("bar"), "bar").unwrap();
+
+        assert!(local_rename(&path("foo"), &path("bar")).is_err());
+        assert_eq!(std::fs::read(path("bar")).unwrap(), b"bar");
+        local_rename(&path("foo"), &path("Foo")).unwrap();
+        assert!(list_local(&path("")).unwrap().iter().any(|e| e.name == "Foo"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("nowhere", path("broken")).unwrap();
+            assert!(local_rename(&path("bar"), &path("broken")).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]

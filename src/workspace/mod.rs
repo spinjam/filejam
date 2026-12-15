@@ -5,6 +5,7 @@
 mod edit;
 mod form;
 mod import;
+mod moves;
 mod pane;
 mod render;
 mod settings;
@@ -12,7 +13,7 @@ mod tabs;
 mod tree;
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
@@ -78,6 +79,9 @@ pub enum Modal {
     },
     Rename {
         pane: usize,
+        location: Location,
+        /// The folder `from` is in.
+        dir: String,
         from: String,
         input: Entity<InputState>,
     },
@@ -86,8 +90,7 @@ pub enum Modal {
         items: Vec<Entry>,
     },
     Replace {
-        from: usize,
-        items: Vec<Entry>,
+        plan: CopyPlan,
         clashes: Vec<String>,
     },
     /// Closing a site that still has transfers running. `tab` is the tab
@@ -100,10 +103,32 @@ pub enum Modal {
     Import(ImportPlan),
 }
 
-/// What a drag between the panes carries.
+/// Items of one folder to copy into another.
+pub struct CopyPlan {
+    from: Location,
+    from_dir: String,
+    items: Vec<Entry>,
+    to: Location,
+    to_dir: String,
+}
+
+impl CopyPlan {
+    /// The items whose names `there` already has.
+    fn clashes(&self, there: &[Entry]) -> Vec<String> {
+        self.items
+            .iter()
+            .filter(|item| there.iter().any(|entry| entry.name == item.name))
+            .map(|item| item.name.clone())
+            .collect()
+    }
+}
+
+/// What a drag carries: where it started, and what was picked there.
 #[derive(Clone)]
 pub struct DraggedFiles {
     pub pane: usize,
+    pub location: Location,
+    pub dir: String,
     pub items: Vec<Entry>,
 }
 
@@ -294,7 +319,11 @@ impl Workspace {
     }
 
     fn side_of(&self, ix: usize) -> Option<Side> {
-        match &self.panes[ix].location {
+        self.side_at(&self.panes[ix].location)
+    }
+
+    fn side_at(&self, location: &Location) -> Option<Side> {
+        match location {
             Location::Local => Some(Side::Local),
             location => self.remote_of(location).cloned().map(Side::Remote),
         }
@@ -1059,26 +1088,36 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let clashes: Vec<String> = items
-            .iter()
-            .filter(|item| self.panes[to].entries.iter().any(|e| e.name == item.name))
-            .map(|item| item.name.clone())
-            .collect();
+        let plan = CopyPlan {
+            from: self.panes[from].location.clone(),
+            from_dir: self.panes[from].path.clone(),
+            items,
+            to: self.panes[to].location.clone(),
+            to_dir: self.panes[to].path.clone(),
+        };
+        let clashes = plan.clashes(&self.panes[to].entries);
         if clashes.is_empty() {
-            self.start_transfer(from, items, cx);
+            self.start_transfer(plan, cx);
         } else {
-            self.modal = Some(Modal::Replace {
-                from,
-                items,
-                clashes,
-            });
+            self.modal = Some(Modal::Replace { plan, clashes });
             cx.notify();
         }
     }
 
-    pub fn start_transfer(&mut self, from: usize, items: Vec<Entry>, cx: &mut Context<Self>) {
-        let to = 1 - from;
-        let (Some(from_side), Some(to_side)) = (self.side_of(from), self.side_of(to)) else {
+    fn start_transfer(&mut self, plan: CopyPlan, cx: &mut Context<Self>) {
+        let CopyPlan {
+            from,
+            from_dir,
+            items,
+            to,
+            to_dir,
+        } = plan;
+        if from == to && moves::holds(&from_dir, &items, &to_dir, from != Location::Local) {
+            self.set_status("A folder cannot be copied into itself.", true);
+            cx.notify();
+            return;
+        }
+        let (Some(from_side), Some(to_side)) = (self.side_at(&from), self.side_at(&to)) else {
             self.set_status("Not connected.", true);
             cx.notify();
             return;
@@ -1088,11 +1127,9 @@ impl Workspace {
             (true, false) => Direction::Download,
             _ => Direction::Copy,
         };
-        let to_dir = self.panes[to].path.clone();
-        let to_location = self.panes[to].location.clone();
-        let sites = [from, to]
+        let sites = [&from, &to]
             .into_iter()
-            .filter_map(|ix| match &self.panes[ix].location {
+            .filter_map(|location| match location {
                 Location::Remote(id) => Some(id.clone()),
                 Location::Local => None,
             })
@@ -1103,7 +1140,7 @@ impl Workspace {
         };
         let job = Job {
             from: from_side,
-            from_dir: self.panes[from].path.clone(),
+            from_dir,
             items: items
                 .iter()
                 .map(|item| (item.name.clone(), item.kind))
@@ -1115,12 +1152,8 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let _ = done.await;
             this.update(cx, |this, cx| {
-                // Whichever pane now shows the destination lists it again.
-                for ix in 0..2 {
-                    if this.panes[ix].location == to_location && this.panes[ix].path == to_dir {
-                        this.load(ix, cx);
-                    }
-                }
+                // Wherever the destination now shows, it is listed again.
+                this.folders_changed(&to, &HashSet::from([to_dir]), [false; 2], cx);
                 cx.notify();
             })
         })
@@ -1235,7 +1268,21 @@ impl Workspace {
         let Some(entry) = self.panes[ix].targets().into_iter().next() else {
             return;
         };
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(entry.name.clone()));
+        let dir = self.panes[ix].path.clone();
+        self.ask_rename_of(ix, dir, entry.name, window, cx);
+    }
+
+    /// Rename `from` in `dir`, on the computer pane `ix` shows.
+    pub fn ask_rename_of(
+        &mut self,
+        ix: usize,
+        dir: String,
+        from: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active = ix;
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(from.clone()));
         self.watch_enter(&input, window, cx);
         input.update(cx, |input, cx| {
             input.focus(window, cx);
@@ -1243,7 +1290,9 @@ impl Workspace {
         });
         self.modal = Some(Modal::Rename {
             pane: ix,
-            from: entry.name,
+            location: self.panes[ix].location.clone(),
+            dir,
+            from,
             input,
         });
         cx.notify();
@@ -1314,13 +1363,31 @@ impl Workspace {
                     self.modal = Some(Modal::NewFolder { pane, input });
                 }
             }
-            Modal::Rename { pane, from, input } => {
+            Modal::Rename {
+                pane,
+                location,
+                dir,
+                from,
+                input,
+            } => {
                 let to = input.read(cx).value().trim().to_string();
                 if to == from {
                 } else if valid_name(&to) {
-                    self.run_op(pane, Op::Rename(from, to), cx);
+                    let paths = if location == Location::Local {
+                        (fs::local_join(&dir, &from), fs::local_join(&dir, &to))
+                    } else {
+                        (fs::remote_join(&dir, &from), fs::remote_join(&dir, &to))
+                    };
+                    let reveal = Some((pane, dir, to));
+                    self.move_paths(location, vec![paths], reveal, true, cx);
                 } else {
-                    self.modal = Some(Modal::Rename { pane, from, input });
+                    self.modal = Some(Modal::Rename {
+                        pane,
+                        location,
+                        dir,
+                        from,
+                        input,
+                    });
                 }
             }
             Modal::Delete { pane, items } => self.run_op(
@@ -1328,7 +1395,7 @@ impl Workspace {
                 Op::Delete(items.into_iter().map(|e| e.name).collect()),
                 cx,
             ),
-            Modal::Replace { from, items, .. } => self.start_transfer(from, items, cx),
+            Modal::Replace { plan, .. } => self.start_transfer(plan, cx),
             Modal::CloseHost { site, tab } => match tab {
                 Some((ix, tab)) => self.close_tab_now(ix, tab, window, cx),
                 None => self.disconnect(&site, window, cx),
@@ -1348,15 +1415,12 @@ impl Workspace {
         };
         let dir = self.panes[ix].path.clone();
         let reveal = match &op {
-            Op::Mkdir(name) | Op::Rename(_, name) => Some(name.clone()),
+            Op::Mkdir(name) => Some(name.clone()),
             Op::Delete(_) => None,
         };
         let task = runtime().spawn(async move {
             match (&side, op) {
                 (Side::Local, Op::Mkdir(name)) => fs::local_mkdir(&fs::local_join(&dir, &name)),
-                (Side::Local, Op::Rename(from, to)) => {
-                    fs::local_rename(&fs::local_join(&dir, &from), &fs::local_join(&dir, &to))
-                }
                 (Side::Local, Op::Delete(names)) => {
                     for name in names {
                         fs::local_delete(&fs::local_join(&dir, &name))?;
@@ -1365,11 +1429,6 @@ impl Workspace {
                 }
                 (Side::Remote(remote), Op::Mkdir(name)) => {
                     remote.mkdir(&fs::remote_join(&dir, &name)).await
-                }
-                (Side::Remote(remote), Op::Rename(from, to)) => {
-                    remote
-                        .rename(&fs::remote_join(&dir, &from), &fs::remote_join(&dir, &to))
-                        .await
                 }
                 (Side::Remote(remote), Op::Delete(names)) => {
                     for name in names {
@@ -1405,6 +1464,7 @@ impl Workspace {
         .detach();
     }
 
+    /// Dropped on a pane, but on none of its folders.
     pub fn drop_files(&mut self, dragged: &DraggedFiles, onto: usize, cx: &mut Context<Self>) {
         if dragged.pane == onto {
             return;
@@ -1427,7 +1487,6 @@ fn list(side: Side, path: String) -> tokio::task::JoinHandle<Result<Vec<Entry>, 
 
 enum Op {
     Mkdir(String),
-    Rename(String, String),
     Delete(Vec<String>),
 }
 
